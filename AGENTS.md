@@ -13,7 +13,7 @@ Renders SMIL-animated SVGs in Flutter with two widgets:
 
 Both share `buildSvgCustomPaint` (in `svg_frame.dart`) and the `AnimatedSvgPainter` (in `render/svg_painter.dart`).
 
-Supported SVG subset: `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polygon>`, `<polyline>`, `<animate>`, `<animateTransform>`. Unknown elements are skipped silently; unknown attributes are kept verbatim. **No gradients, no `<use>`, no `<text>`, no `<image>`, no `<animateMotion>`, no CSS filter effects.**
+Supported SVG subset: `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polygon>`, `<polyline>`, `<animate>`, `<animateTransform>`, plus `<clipPath>` / luminance `<mask>` definitions (collected into `SvgRoot.references` by id, wherever they sit) and the root `<svg>`'s presentation attributes (`SvgRoot.attributes`, cascaded like a group's). Unknown elements are skipped silently; unknown attributes are kept verbatim. **No gradients, no `<use>`, no `<text>`, no `<image>`, no `<animateMotion>`, no CSS filter effects.**
 
 ## Architecture
 
@@ -55,6 +55,10 @@ Data flow per frame: `AnimationController.value` → `super(repaint: animation)`
 - **`colorMap` is applied to the parsed tree, not at paint time.** `recolor_svg.dart` rebuilds the node tree with every matching `fill` / `stroke` replaced — attribute values *and* `<animate>` keyframe values — and caches the result under `"<source>#<palette>"`. Two reasons it lives there rather than in `_paintShape`: an interpolated colour matches no key, so a paint-time swap could only recolour the instants that land exactly on a keyframe; and re-matching the evaluator's own output would apply a two-entry swap (A→B, B→A) twice and cancel it. The painter and evaluator know nothing about colour replacement, and the per-frame cost is unchanged.
 - **`SvgNode` / `SvgShape` are `sealed`** so the `switch` in `recolor_svg.dart` is exhaustive — a new shape type is a compile error there rather than an element silently dropped from recoloured trees.
 - **`formatSvgColor` is the inverse of `parseSvgColor`** and emits `#RRGGBBAA` when a colour carries alpha. Don't "simplify" it back to six digits: the evaluator round-trips interpolated colours through it, and dropping alpha turned a fade between two `rgba()` keyframes opaque.
+- **Clip and mask are in the referencing node's user space**, so `_paintNode` applies them after the node's transform. Their content inherits from the definition's own ancestors (folded into the definition's attributes at parse time), never from the referencing node. A mask paints the node into a layer, then composites the mask layer with `dstIn` and a luminance-to-alpha colour matrix; the mask is drawn over opaque black so anti-aliased coverage is already in the luminance — don't drop the black fill or edges get fringes. A clip whose children never animate is unioned once and cached in an `Expando`.
+- **`visibility` is checked per shape, `display="none"` prunes the subtree.** A child may set `visibility="visible"` under a hidden group; it can't undo an ancestor's `display="none"`. `display`, `opacity`, `clip-path` and `mask` never cascade (`_inheritable`).
+- **Discrete animations switch on the key time itself** (`_discreteIndex`): value `i` holds over `[keyTimes[i], keyTimes[i+1])`.
+- **Number-list values (`d`, `points`) interpolate only when both keyframes share a skeleton** — the same commands once whitespace and commas are ignored — and never when the skeleton has an arc command (fused arc flags would be misread). Otherwise they step.
 - **SVG `opacity` is non-inheriting.** The group painter pulls `opacity` off the merged attribute map before recursing into children; the group's own opacity is applied via `saveLayer`. Don't "fix" this to inherit.
 
 ## Linting

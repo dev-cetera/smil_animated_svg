@@ -101,6 +101,10 @@ List<double>? _evaluateTransform(
   final progress = _progress(animation, timeSeconds);
   if (progress == null) return null;
 
+  if (animation.calcMode == SvgCalcMode.discrete) {
+    return animation.values[_discreteIndex(animation.keyTimes, progress)];
+  }
+
   final (lowerIndex, upperIndex, blend) =
       _findKeyframeWindow(animation.keyTimes, progress);
   final eased = _applyEasing(animation, lowerIndex, blend);
@@ -122,21 +126,23 @@ String? _evaluateAttribute(
   final progress = _progress(animation, timeSeconds);
   if (progress == null) return null;
 
+  if (animation.calcMode == SvgCalcMode.discrete) {
+    return animation.values[_discreteIndex(animation.keyTimes, progress)];
+  }
+
   final (lowerIndex, upperIndex, blend) =
       _findKeyframeWindow(animation.keyTimes, progress);
   final eased = _applyEasing(animation, lowerIndex, blend);
   final lower = animation.values[lowerIndex];
   final upper = animation.values[upperIndex];
 
-  if (animation.calcMode == SvgCalcMode.discrete) {
-    return lower;
-  }
-
   switch (animation.valueType) {
     case SvgAnimateValueType.number:
       final a = double.tryParse(lower);
       final b = double.tryParse(upper);
-      if (a == null || b == null) return upper;
+      if (a == null || b == null) {
+        return _interpolateNumberList(lower, upper, eased) ?? upper;
+      }
       return _formatNumber(_lerp(a, b, eased));
     case SvgAnimateValueType.color:
     case SvgAnimateValueType.paint:
@@ -180,6 +186,60 @@ double _bezier1dDerivative(double c1, double c2, double s) {
   return 3.0 * ms * ms * c1 +
       6.0 * ms * s * (c2 - c1) +
       3.0 * s * s * (1.0 - c2);
+}
+
+final _kNumberToken = RegExp(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?');
+
+/// Interpolates two values made of numbers inside an identical skeleton,
+/// such as path data (`d`) or `points`, number by number. Returns null when
+/// the skeletons differ (different commands or number counts), where SMIL
+/// falls back to stepping between the values.
+String? _interpolateNumberList(String a, String b, double t) {
+  final numbersA = _kNumberToken.allMatches(a).toList(growable: false);
+  final numbersB = _kNumberToken.allMatches(b).toList(growable: false);
+  if (numbersA.isEmpty || numbersA.length != numbersB.length) return null;
+  final skeleton = _skeletonOf(a);
+  if (skeleton != _skeletonOf(b)) return null;
+  // Arc flags may be written fused ("a5 5 0 01 10 10"), which this tokenizer
+  // would read as one number.
+  if (skeleton.contains('a') || skeleton.contains('A')) return null;
+  final out = StringBuffer();
+  var cursor = 0;
+  for (var i = 0; i < numbersA.length; i++) {
+    final match = numbersA[i];
+    final separator = a.substring(cursor, match.start);
+    // Minified path data separates numbers by their sign or a second dot
+    // ("1-2", "1.5.5"); the re-formatted values may not keep that, so an
+    // empty separator becomes a space.
+    out.write(separator.isEmpty && i > 0 ? ' ' : separator);
+    final from = double.parse(match.group(0)!);
+    final to = double.parse(numbersB[i].group(0)!);
+    out.write(_formatNumber(_lerp(from, to, t)));
+    cursor = match.end;
+  }
+  out.write(a.substring(cursor));
+  return out.toString();
+}
+
+final _kSeparatorNoise = RegExp(r'[\s,]+');
+
+/// Everything but the numbers, ignoring how they are separated: "L10 0" and
+/// "L10-10" share a skeleton.
+String _skeletonOf(String value) => value
+    .split(_kNumberToken)
+    .map((part) => part.replaceAll(_kSeparatorNoise, ''))
+    .join('|');
+
+/// The value a `calcMode="discrete"` animation holds at [t]: value `i` is
+/// active over `[keyTimes[i], keyTimes[i + 1])`, so landing exactly on a key
+/// time already shows the new value.
+int _discreteIndex(List<double> keyTimes, double t) {
+  var index = 0;
+  for (var i = 1; i < keyTimes.length; i++) {
+    if (t < keyTimes[i]) break;
+    index = i;
+  }
+  return index;
 }
 
 (int, int, double) _findKeyframeWindow(List<double> keyTimes, double t) {

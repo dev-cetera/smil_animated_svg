@@ -29,7 +29,112 @@ SvgRoot parseSvg(String source) {
     viewBox: viewBox,
     intrinsicSize: intrinsicSize,
     children: children,
+    attributes: _readRootAttributes(root),
+    references: _parseReferences(document),
   );
+}
+
+/// Root attributes that describe the viewport rather than how content is
+/// painted, so they must not cascade into the children.
+const _kRootViewportAttributes = <String>{
+  'xmlns',
+  'version',
+  'width',
+  'height',
+  'viewBox',
+  'preserveAspectRatio',
+  'x',
+  'y',
+  'id',
+  'class',
+};
+
+Map<String, String> _readRootAttributes(XmlElement root) {
+  final out = _readAttributes(root);
+  out.removeWhere((key, _) => _kRootViewportAttributes.contains(key));
+  return out;
+}
+
+/// Every `<clipPath>` / `<mask>` with an `id`, wherever it sits: inside
+/// `<defs>`, at the top level or nested in another definition.
+Map<String, SvgReference> _parseReferences(XmlDocument document) {
+  final out = <String, SvgReference>{};
+  for (final element in document.descendantElements) {
+    final id = element.getAttribute('id');
+    if (id == null || id.isEmpty) continue;
+    switch (element.name.local) {
+      case 'clipPath':
+        out[id] = SvgClipPath(
+          baseTransform: _readTransform(element),
+          attributes: _readCascadedAttributes(element),
+          children: _parseChildren(element),
+          units: element.getAttribute('clipPathUnits') == 'objectBoundingBox'
+              ? SvgUnits.objectBoundingBox
+              : SvgUnits.userSpaceOnUse,
+        );
+      case 'mask':
+        out[id] = SvgMask(
+          baseTransform: _readTransform(element),
+          attributes: _readCascadedAttributes(element),
+          children: _parseChildren(element),
+          region: _parseMaskRegion(element),
+        );
+    }
+  }
+  return out;
+}
+
+/// Attributes a definition element hands to its children. Its content
+/// inherits from the definition's own ancestors (e.g. a root `fill="none"`),
+/// not from the node that references it, so the chain is folded in here.
+Map<String, String> _readCascadedAttributes(XmlElement element) {
+  final out = <String, String>{};
+  for (final ancestor in element.ancestorElements.toList().reversed) {
+    final attributes = ancestor.parent is XmlDocument
+        ? _readRootAttributes(ancestor)
+        : _readAttributes(ancestor);
+    attributes.removeWhere((key, _) => _kNonInheritedAttributes.contains(key));
+    out.addAll(attributes);
+  }
+  // The definition's region and units describe the definition itself; as
+  // inherited attributes they would turn into a `<rect>` child's geometry.
+  out.addAll(
+    _readAttributes(element)
+      ..removeWhere((key, _) => _kDefinitionOwnAttributes.contains(key)),
+  );
+  return out;
+}
+
+const _kDefinitionOwnAttributes = <String>{
+  'id',
+  'x',
+  'y',
+  'width',
+  'height',
+  'maskUnits',
+  'maskContentUnits',
+  'clipPathUnits',
+};
+
+/// Attributes that apply to their own element only and never cascade.
+const _kNonInheritedAttributes = <String>{
+  'opacity',
+  'display',
+  'clip-path',
+  'mask',
+  'id',
+};
+
+Rect? _parseMaskRegion(XmlElement element) {
+  if (element.getAttribute('maskUnits') != 'userSpaceOnUse') return null;
+  final x = double.tryParse(element.getAttribute('x') ?? '');
+  final y = double.tryParse(element.getAttribute('y') ?? '');
+  final width = double.tryParse(element.getAttribute('width') ?? '');
+  final height = double.tryParse(element.getAttribute('height') ?? '');
+  if (x == null || y == null || width == null || height == null) return null;
+  if (![x, y, width, height].every((n) => n.isFinite)) return null;
+  if (width <= 0.0 || height <= 0.0) return null;
+  return Rect.fromLTWH(x, y, width, height);
 }
 
 List<SvgNode> _parseChildren(XmlElement parent) {

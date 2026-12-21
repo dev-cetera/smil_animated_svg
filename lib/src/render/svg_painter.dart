@@ -139,7 +139,7 @@ class AnimatedSvgPainter extends CustomPainter {
       canvas.scale(scaleX, scaleY);
       canvas.translate(-viewBox.left, -viewBox.top);
 
-      final inheritedAttributes = <String, String>{};
+      final inheritedAttributes = _inheritable(root.attributes);
       for (final node in root.children) {
         _paintNode(canvas, node, inheritedAttributes, timeSeconds);
       }
@@ -168,6 +168,10 @@ class AnimatedSvgPainter extends CustomPainter {
       animations: node.animations,
     );
 
+    // `display="none"` removes the element and its whole subtree; unlike
+    // `visibility` a descendant cannot bring itself back.
+    if (evaluation.attributes['display'] == 'none') return;
+
     canvas.save();
     try {
       if (!_isIdentity(evaluation.transform)) {
@@ -177,31 +181,168 @@ class AnimatedSvgPainter extends CustomPainter {
       final merged =
           _mergeAttributes(inheritedAttributes, evaluation.attributes);
 
-      if (node is SvgGroup) {
-        final groupOpacity = _opacityOf(merged);
-        final hasLayer = groupOpacity < 1.0;
-        if (hasLayer) {
-          canvas.saveLayer(
-            null,
-            Paint()
-              ..color = const Color(0xffffffff).withValues(alpha: groupOpacity),
-          );
-        }
-        try {
-          // SVG `opacity` is non-inheriting: it applies to the element only.
-          // The group's opacity is already on the saveLayer, so children must
-          // start with their own (defaulting to 1.0).
-          final childAttributes = merged.containsKey('opacity')
-              ? (Map<String, String>.of(merged)..remove('opacity'))
-              : merged;
-          for (final child in node.children) {
-            _paintNode(canvas, child, childAttributes, timeSeconds);
+      // Clip and mask live in the element's own user space, i.e. after its
+      // transform has been applied.
+      final clip = _referenceFor(merged['clip-path']);
+      if (clip is SvgClipPath) {
+        canvas.clipPath(_clipGeometry(clip, timeSeconds));
+      }
+      final mask = _referenceFor(merged['mask']);
+      if (mask is SvgMask) canvas.saveLayer(null, Paint());
+      try {
+        if (node is SvgGroup) {
+          final groupOpacity = _opacityOf(merged);
+          final hasLayer = groupOpacity < 1.0;
+          if (hasLayer) {
+            canvas.saveLayer(
+              null,
+              Paint()
+                ..color =
+                    const Color(0xffffffff).withValues(alpha: groupOpacity),
+            );
           }
-        } finally {
-          if (hasLayer) canvas.restore();
+          try {
+            // SVG `opacity` is non-inheriting: it applies to the element
+            // only. The group's opacity is already on the saveLayer, so
+            // children must start with their own (defaulting to 1.0).
+            final childAttributes = _inheritable(merged);
+            for (final child in node.children) {
+              _paintNode(canvas, child, childAttributes, timeSeconds);
+            }
+          } finally {
+            if (hasLayer) canvas.restore();
+          }
+        } else if (node is SvgShape) {
+          _paintShape(canvas, node, merged);
         }
-      } else if (node is SvgShape) {
-        _paintShape(canvas, node, merged);
+        if (mask is SvgMask) _paintMask(canvas, mask, timeSeconds);
+      } finally {
+        if (mask is SvgMask) canvas.restore();
+      }
+    } finally {
+      canvas.restore();
+    }
+  }
+
+  /// Attributes that never cascade into children: each applies to the
+  /// element that carries it only.
+  static const _kNonInheritedAttributes = <String>{
+    'opacity',
+    'display',
+    'clip-path',
+    'mask',
+  };
+
+  Map<String, String> _inheritable(Map<String, String> attributes) {
+    if (!attributes.keys.any(_kNonInheritedAttributes.contains)) {
+      return attributes;
+    }
+    return Map<String, String>.of(attributes)
+      ..removeWhere((key, _) => _kNonInheritedAttributes.contains(key));
+  }
+
+  /// The definition a `url(#id)` attribute points at, or null for `none`,
+  /// a missing id, or anything that isn't a local reference.
+  SvgReference? _referenceFor(String? raw) {
+    if (raw == null) return null;
+    final match = _kUrlReference.firstMatch(raw);
+    if (match == null) return null;
+    return root.references[match.group(1)];
+  }
+
+  static final _kUrlReference =
+      RegExp(r'''url\(\s*['"]?#([^'")\s]+)['"]?\s*\)''');
+
+  bool _isHidden(Map<String, String> attributes) {
+    final visibility = attributes['visibility'];
+    return visibility == 'hidden' || visibility == 'collapse';
+  }
+
+  /// Clips whose children never animate have the same geometry on every
+  /// frame; their union is built once per parsed clip.
+  static final _staticClipCache = Expando<Path>('smil_animated_svg.clip');
+
+  Path _clipGeometry(SvgClipPath clip, double timeSeconds) {
+    final cached = _staticClipCache[clip];
+    if (cached != null) return cached;
+
+    Path? union;
+    void add(SvgNode node, Matrix4 parent, Map<String, String> inherited) {
+      final evaluation = evaluateNode(
+        timeSeconds: timeSeconds,
+        baseTransform: node.baseTransform,
+        baseAttributes: node.attributes,
+        animations: node.animations,
+      );
+      if (evaluation.attributes['display'] == 'none') return;
+      final matrix = parent.multiplied(evaluation.transform);
+      final merged = _mergeAttributes(inherited, evaluation.attributes);
+      switch (node) {
+        case SvgGroup():
+          for (final child in node.children) {
+            add(child, matrix, _inheritable(merged));
+          }
+        case SvgShape():
+          if (_isHidden(merged)) return;
+          final shapePath = Path.from(node.resolvePath(merged))
+            ..fillType = merged['clip-rule'] == 'evenodd'
+                ? PathFillType.evenOdd
+                : PathFillType.nonZero;
+          final placed = shapePath.transform(matrix.storage);
+          final previous = union;
+          union = previous == null
+              ? placed
+              : Path.combine(PathOperation.union, previous, placed);
+      }
+    }
+
+    for (final child in clip.children) {
+      add(child, clip.baseTransform, _inheritable(clip.attributes));
+    }
+    // A clip with nothing in it clips everything away.
+    final geometry = union ?? Path();
+    if (!_animates(clip.children)) _staticClipCache[clip] = geometry;
+    return geometry;
+  }
+
+  bool _animates(List<SvgNode> nodes) {
+    for (final node in nodes) {
+      if (node.animations.isNotEmpty) return true;
+      if (node is SvgGroup && _animates(node.children)) return true;
+    }
+    return false;
+  }
+
+  /// Luminance-to-alpha (sRGB coefficients). RGB is dropped: only the alpha
+  /// of the mask layer takes part in the `dstIn` composite.
+  static const _kLuminanceToAlpha = ColorFilter.matrix(<double>[
+    0, 0, 0, 0, 0, //
+    0, 0, 0, 0, 0, //
+    0, 0, 0, 0, 0, //
+    0.2125, 0.7154, 0.0721, 0, 0, //
+  ]);
+
+  /// Composites [mask] onto the layer holding the masked content. The mask
+  /// is drawn over opaque black inside its region, so a partly covered pixel
+  /// already has its coverage folded into its luminance and the colour
+  /// matrix can ignore alpha.
+  void _paintMask(Canvas canvas, SvgMask mask, double timeSeconds) {
+    canvas.saveLayer(
+      null,
+      Paint()
+        ..blendMode = BlendMode.dstIn
+        ..colorFilter = _kLuminanceToAlpha,
+    );
+    try {
+      final region = mask.region;
+      if (region != null) canvas.clipRect(region);
+      canvas.drawColor(const Color(0xff000000), BlendMode.src);
+      if (!_isIdentity(mask.baseTransform)) {
+        canvas.transform(mask.baseTransform.storage);
+      }
+      final inherited = _inheritable(mask.attributes);
+      for (final child in mask.children) {
+        _paintNode(canvas, child, inherited, timeSeconds);
       }
     } finally {
       canvas.restore();
@@ -213,12 +354,19 @@ class AnimatedSvgPainter extends CustomPainter {
     SvgShape shape,
     Map<String, String> live,
   ) {
+    // `visibility` is inherited, but a descendant may set it back to
+    // `visible`, so it is checked per shape rather than pruning the group.
+    if (_isHidden(live)) return;
     final path = shape.resolvePath(live);
     final opacity = _opacityOf(live);
 
     final fill = parseSvgColor(live['fill'] ?? 'black');
     if (fill != null) {
       final fillOpacity = _parseClampedOpacity(live['fill-opacity']);
+      // The cached path is shared, so its fill type is set on every paint.
+      path.fillType = live['fill-rule'] == 'evenodd'
+          ? PathFillType.evenOdd
+          : PathFillType.nonZero;
       canvas.drawPath(
         path,
         Paint()

@@ -216,7 +216,20 @@ class _SvgFrameState extends State<SvgFrame> {
     // Synchronous cache hit avoids the one-frame placeholder when the SVG
     // is already in the parse cache (e.g. switching modes/samples).
     _root = _trySyncCache();
-    if (_root == null) _loadIfNeeded();
+    _needsInitialLoad = _root == null;
+  }
+
+  /// The first load reads [DefaultAssetBundle], an inherited widget, which
+  /// `initState` must not look up; it starts here instead.
+  bool _needsInitialLoad = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_needsInitialLoad) {
+      _needsInitialLoad = false;
+      _loadIfNeeded();
+    }
   }
 
   /// Parse-cache key of this source *before* colour replacement, or null when
@@ -423,10 +436,30 @@ class _SvgFrameState extends State<SvgFrame> {
   }
 
   Widget _sizedBox({Widget? child, Size? intrinsic}) {
-    final width = widget.width ?? intrinsic?.width;
-    final height = widget.height ?? intrinsic?.height;
+    final (width, height) =
+        resolveSvgBoxSize(widget.width, widget.height, intrinsic);
     return SizedBox(width: width, height: height, child: child);
   }
+}
+
+/// The box an SVG asks for. A missing side follows the SVG's aspect ratio
+/// rather than its intrinsic length, so `height: 100` on a 500×250 SVG is
+/// 200×100 — not 500×100 with the art letterboxed in the middle.
+(double?, double?) resolveSvgBoxSize(
+  double? width,
+  double? height,
+  Size? intrinsic,
+) {
+  if (intrinsic == null || intrinsic.width <= 0 || intrinsic.height <= 0) {
+    return (width, height);
+  }
+  final aspectRatio = intrinsic.width / intrinsic.height;
+  return switch ((width, height)) {
+    (null, null) => (intrinsic.width, intrinsic.height),
+    (null, final double height) => (height * aspectRatio, height),
+    (final double width, null) => (width, width / aspectRatio),
+    _ => (width, height),
+  };
 }
 
 /// Builds the [CustomPaint] used by both [SvgFrame] and [AnimatedSvg]. The

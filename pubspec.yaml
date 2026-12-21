@@ -30,7 +30,7 @@ dependencies:
   flutter:
     sdk: flutter
 
-  xml: ^6.6.1
+  xml: ">=6.6.1 <8.0.0"
   path_drawing: ^1.0.1
   vector_math: ^2.2.0
   http: ^1.6.0

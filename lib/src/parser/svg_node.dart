@@ -11,7 +11,19 @@ class SvgRoot {
     required this.viewBox,
     required this.children,
     this.intrinsicSize,
+    this.attributes = const {},
+    this.references = const {},
   });
+
+  /// Presentation attributes declared on the root `<svg>` element (e.g.
+  /// `fill="none"`). They cascade into every top-level node exactly like a
+  /// group's attributes do.
+  final Map<String, String> attributes;
+
+  /// `<clipPath>` and `<mask>` definitions, keyed by their `id`, wherever they
+  /// appear in the document. Nodes point at them through their `clip-path` /
+  /// `mask` attributes (`url(#id)`).
+  final Map<String, SvgReference> references;
 
   /// The SVG viewBox: (x, y, width, height). Defines the source coordinate
   /// system; the painter scales it to fit the widget's render box.
@@ -49,12 +61,66 @@ class SvgRoot {
     for (final child in children) {
       visit(child);
     }
+    for (final reference in references.values) {
+      for (final child in reference.children) {
+        visit(child);
+      }
+    }
     return longest;
   }
 
   /// True when at least one animation exists in the tree. Lets [AnimatedSvg]
   /// skip the AnimationController entirely for static SVGs.
   bool get hasAnimations => naturalCyclePeriod > Duration.zero;
+}
+
+/// The coordinate system a `<clipPath>` or `<mask>` is expressed in.
+enum SvgUnits { userSpaceOnUse, objectBoundingBox }
+
+/// A paint server-like definition that is never drawn by itself, only
+/// through a node that references it.
+sealed class SvgReference {
+  SvgReference({
+    required this.baseTransform,
+    required this.attributes,
+    required this.children,
+  });
+
+  /// The definition's own `transform="..."`, applied on top of the user
+  /// space of the referencing node.
+  final Matrix4 baseTransform;
+  final Map<String, String> attributes;
+  final List<SvgNode> children;
+}
+
+/// A `<clipPath>`: the union of its children's geometry, each filled with its
+/// own `clip-rule`, bounds what the referencing node may paint.
+class SvgClipPath extends SvgReference {
+  SvgClipPath({
+    required super.baseTransform,
+    required super.attributes,
+    required super.children,
+    this.units = SvgUnits.userSpaceOnUse,
+  });
+
+  /// `clipPathUnits`.
+  final SvgUnits units;
+}
+
+/// A luminance `<mask>`: the referencing node is painted with an alpha equal
+/// to the luminance of the mask's rendered children.
+class SvgMask extends SvgReference {
+  SvgMask({
+    required super.baseTransform,
+    required super.attributes,
+    required super.children,
+    this.region,
+  });
+
+  /// The `x`/`y`/`width`/`height` region when `maskUnits="userSpaceOnUse"`.
+  /// Null means the region is unbounded (the default bounding-box region is
+  /// approximated by not clipping at all).
+  final Rect? region;
 }
 
 /// A node in a parsed SVG tree: either an [SvgGroup] or an [SvgShape].

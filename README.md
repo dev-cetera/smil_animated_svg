@@ -29,7 +29,7 @@ Two widgets ship in the box:
 
 Both take a `colorMap` that swaps the SVG's own colours as it renders (see [Colour replacement](#colour-replacement)), and there are built-in `AnimatedSvgFilters` for whole-image effects: `grayscale`, `sepia`, `invert`, `tint`, `colorize`.
 
-Supported SVG subset: `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polygon>`, `<polyline>`, `<animate>`, `<animateTransform>` (translate, rotate, scale, skewX, skewY, matrix). `calcMode="linear|spline|discrete"` with `keyTimes` and `keySplines`. From/to/by shorthands. Indefinite and finite `repeatCount`. **No gradients, no `<use>`, no `<text>`, no `<image>`, no `<animateMotion>`, no CSS filter effects.**
+Supported SVG subset: `<g>`, `<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polygon>`, `<polyline>`, `<animate>`, `<animateTransform>` (translate, rotate, scale, skewX, skewY, matrix). `calcMode="linear|spline|discrete"` with `keyTimes` and `keySplines`. From/to/by shorthands. Indefinite and finite `repeatCount`. `<clipPath>` (`clip-path`, `clip-rule`), luminance `<mask>`, `fill-rule`, `visibility` / `display` (static or animated) and presentation attributes on the root `<svg>`. Path data (`d`, `points`) morphs between keyframes with matching commands. **No gradients, no `<use>`, no `<text>`, no `<image>`, no `<animateMotion>`, no CSS filter effects.**
 
 ## Installation
 

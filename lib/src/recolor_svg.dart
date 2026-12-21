@@ -39,6 +39,10 @@ SvgRoot recolorSvg(SvgRoot root, SvgColorSwaps swaps) {
     viewBox: root.viewBox,
     intrinsicSize: root.intrinsicSize,
     children: _recolorNodes(root.children, swaps),
+    attributes: _recolorAttributes(root.attributes, swaps),
+    // A clip only contributes geometry and a mask's colours are its
+    // luminance, not a paint: neither is recoloured.
+    references: root.references,
   );
 }
 

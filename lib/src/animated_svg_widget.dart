@@ -276,6 +276,19 @@ class _AnimatedSvgState extends State<AnimatedSvg>
       _root = cached;
       _startIfReady();
     } else {
+      _needsInitialLoad = true;
+    }
+  }
+
+  /// The first load reads [DefaultAssetBundle], an inherited widget, which
+  /// `initState` must not look up; it starts here instead.
+  bool _needsInitialLoad = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_needsInitialLoad) {
+      _needsInitialLoad = false;
       _loadIfNeeded();
     }
   }
@@ -616,8 +629,8 @@ class _AnimatedSvgState extends State<AnimatedSvg>
   }
 
   Widget _sizedBox({Widget? child, Size? intrinsic}) {
-    final width = widget.width ?? intrinsic?.width;
-    final height = widget.height ?? intrinsic?.height;
+    final (width, height) =
+        resolveSvgBoxSize(widget.width, widget.height, intrinsic);
     return SizedBox(width: width, height: height, child: child);
   }
 }
